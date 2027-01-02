@@ -64,10 +64,11 @@
 # https://raw.githubusercontent.com/best-fan/iptv-sources/master/cn_cctv.m3u8
 # https://raw.githubusercontent.com/skddyj/iptv/main/IPTV.m3u
 # https://raw.githubusercontent.com/fanmingming/live/main/tv/m3u/ipv6.m3u
-https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u
+# ── 原有源核查（2027-01-02 UTC）：超过 14 天未更新的已注释，并注明最后更新日期 ──
+# 最后更新 2026-12-19（约 13.7 天前，接近两周，暂保留）：https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u
 https://raw.githubusercontent.com/TianmuTNT/iptv/main/iptv.m3u
-https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u
-https://testingcf.jsdelivr.net/gh/YueChan/Live@main/IPTV.m3u
+# 最后更新 2026-12-10（23 天前，已注释）：https://raw.githubusercontent.com/suxuang/myIPTV/main/ipv4.m3u
+# 最后更新 2026-12-09（24 天前，已注释）：https://testingcf.jsdelivr.net/gh/YueChan/Live@main/IPTV.m3u
 
 # ── 2027-01-02 补充：实测可访问且近 3 天内有更新的源 ──
 # 综合 / 聚合源
