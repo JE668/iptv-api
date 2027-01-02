@@ -1,0 +1,62 @@
+name: Upgrade channel config (alias + demo)
+
+# 以上游 Guovin/iptv-api v3.1.0 的 alias.txt 为基础合并本仓库自定义别名，
+# 并向 demo.txt 追加上游别名库覆盖较好的缺失频道。
+# 触发：Actions 页面手动 Run workflow，或推送 .github/upgrade-channel-config.trigger。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/upgrade-channel-config.trigger'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upgrade-channel-config
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v6
+        with:
+          ref: master
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Generate upgraded alias.txt and demo.txt
+        run: python3 .github/scripts/upgrade_channel_config.py
+
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add config/alias.txt config/demo.txt
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(config): upgrade alias.txt with upstream v3.1.0 library and add missing demo channels"
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:master 2>/tmp/push_err.txt; then
+              echo "Pushed $(git rev-parse HEAD)"
+              exit 0
+            fi
+            echo "Push rejected (attempt ${attempt}):"
+            cat /tmp/push_err.txt
+            git fetch origin master
+            git merge --no-edit origin/master || { echo "::error::Cannot merge origin/master"; exit 1; }
+            sleep 15
+          done
+          echo "::error::Push failed after retries."
+          exit 1
