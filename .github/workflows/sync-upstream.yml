@@ -1,0 +1,134 @@
+name: Sync upstream (manual)
+
+# 手动把上游 Guovin/iptv-api 的指定版本合并进 master。
+# 本仓库是独立仓库（不是 fork），没有 "Sync fork" 按钮，用这个工作流代替。
+# 冲突处理：只允许 config/config.ini 冲突，处理方式为“采用上游版本的 config.ini + 重新套用本仓库的自定义值”；
+# 出现其他冲突会直接失败且不推送，需要人工处理。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '上游 Guovin/iptv-api 的 tag（例如 2.0.8）'
+        required: true
+        default: '2.0.8'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout master
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        env:
+          UPSTREAM_REF: ${{ github.event.inputs.ref }}
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/Guovin/iptv-api.git
+          if git fetch --no-tags upstream "refs/tags/${UPSTREAM_REF}:refs/tags/upstream-${UPSTREAM_REF}"; then
+            echo "TARGET=refs/tags/upstream-${UPSTREAM_REF}" >> "$GITHUB_ENV"
+          else
+            git fetch --no-tags upstream "${UPSTREAM_REF}:refs/remotes/upstream/${UPSTREAM_REF}"
+            echo "TARGET=refs/remotes/upstream/${UPSTREAM_REF}" >> "$GITHUB_ENV"
+          fi
+          git log -1 --format='Upstream target: %h %ci %s' "${TARGET:-refs/tags/upstream-${UPSTREAM_REF}}"
+
+      - name: Merge upstream and resolve config.ini
+        env:
+          UPSTREAM_REF: ${{ github.event.inputs.ref }}
+        run: |
+          set -euo pipefail
+          git merge --no-ff --no-commit "$TARGET" || true
+          if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            echo "Already up to date with ${UPSTREAM_REF}; nothing to do."
+            exit 0
+          fi
+
+          git diff --name-only --diff-filter=U > /tmp/conflicts.txt || true
+          echo "--- conflicted files ---"
+          cat /tmp/conflicts.txt
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            if [ "$f" != "config/config.ini" ]; then
+              echo "::error::Unexpected merge conflict in $f; aborting without push."
+              git merge --abort || true
+              exit 1
+            fi
+          done < /tmp/conflicts.txt
+
+          if grep -qx "config/config.ini" /tmp/conflicts.txt; then
+            git checkout --theirs -- config/config.ini
+            python3 - <<'PY'
+import pathlib
+
+path = pathlib.Path("config/config.ini")
+overrides = {
+    "open_update_time": "False",
+    "open_history": "False",
+    "min_resolution": "1920x1080",
+    "max_resolution": "7680x4320",
+    "speed_test_limit": "30",
+    "speed_test_filter_host": "True",
+}
+lines = path.read_text(encoding="utf-8").splitlines()
+seen = set()
+out = []
+for line in lines:
+    s = line.strip()
+    if s and not s.startswith(("#", ";")) and "=" in s:
+        key = s.split("=", 1)[0].strip()
+        if key in overrides:
+            out.append(f"{key} = {overrides[key]}")
+            seen.add(key)
+            continue
+    out.append(line)
+missing = sorted(set(overrides) - seen)
+if missing:
+    raise SystemExit(f"config.ini missing expected keys: {missing}")
+path.write_text("\n".join(out) + "\n", encoding="utf-8")
+print("Applied custom config overrides:", ", ".join(sorted(seen)))
+PY
+            git add config/config.ini
+          fi
+
+          if git diff --cached --quiet; then
+            echo "No staged changes after merge; nothing to commit."
+            git merge --quit || true
+            exit 0
+          fi
+          git commit -m "Merge upstream ${UPSTREAM_REF} into master (custom config preserved)"
+
+      - name: Push to master
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:master; then
+              echo "Pushed $(git rev-parse HEAD)"
+              exit 0
+            fi
+            echo "Push rejected (attempt ${attempt}); merging origin/master and retrying..."
+            git fetch origin master
+            git merge --no-edit origin/master || { echo "::error::Cannot merge origin/master"; exit 1; }
+            sleep 20
+          done
+          echo "::error::Push failed after retries."
+          exit 1
