@@ -7,7 +7,8 @@ name: Sync upstream (Guovin/iptv-api)
 #
 # 冲突策略（只有以下 3 个文件允许冲突，出现其他冲突会中止且不推送）：
 #   - .github/workflows/main.yml : 采用上游版本，并补回每 6 小时定时触发（schedule）
-#   - config/config.ini          : 采用上游版本，再套用本仓库当前生效的自定义值（见脚本内 overrides）
+#   - config/config.ini          : 采用上游版本，再套用本仓库当前生效的自定义值
+#                                  （见 .github/scripts/sync_upstream_policy.py 的 CONFIG_OVERRIDES）
 #   - config/alias.txt           : 保留本仓库版本（自定义频道别名）
 
 on:
@@ -105,69 +106,15 @@ jobs:
             esac
           done < /tmp/conflicts.txt
 
-          # 1) workflow：采用上游版本，并补回 6 小时定时触发
           git show "${TARGET}:.github/workflows/main.yml" > .github/workflows/main.yml
-          python3 - <<'PY'
-import pathlib
-
-path = pathlib.Path(".github/workflows/main.yml")
-text = path.read_text(encoding="utf-8")
-needle = "on:\n  workflow_dispatch:\n"
-replacement = (
-    "on:\n"
-    "  schedule:\n"
-    "    # 本仓库是独立仓库（非 fork），沿用升级前每 6 小时自动更新的习惯；不需要可删除下面两行\n"
-    "    - cron: '0 */6 * * *'\n"
-    "  workflow_dispatch:\n"
-)
-if needle in text:
-    path.write_text(text.replace(needle, replacement, 1), encoding="utf-8")
-    print("main.yml: upstream version adopted, 6-hour schedule added")
-elif "cron: '0 */6 * * *'" in text:
-    print("main.yml: upstream version adopted, schedule already present")
-else:
-    raise SystemExit("Unexpected upstream main.yml structure: cannot add schedule")
-PY
+          python3 .github/scripts/sync_upstream_policy.py main-yml .github/workflows/main.yml
           git add .github/workflows/main.yml
 
-          # 2) 频道别名：保留本仓库的自定义版本
           git show "HEAD:config/alias.txt" > config/alias.txt
           git add config/alias.txt
 
-          # 3) config.ini：采用上游版本，再套用本仓库当前生效的自定义值
           git show "${TARGET}:config/config.ini" > config/config.ini
-          python3 - <<'PY'
-import pathlib
-
-path = pathlib.Path("config/config.ini")
-overrides = {
-    "open_update_time": "False",
-    "open_auto_disable_source": "True",
-    "open_history": "False",
-    "open_headers": "False",
-    "min_resolution": "1920x1080",
-    "max_resolution": "7680x4320",
-    "speed_test_limit": "30",
-    "speed_test_filter_host": "True",
-}
-lines = path.read_text(encoding="utf-8").splitlines()
-seen = set()
-out = []
-for line in lines:
-    s = line.strip()
-    if s and not s.startswith(("#", ";")) and "=" in s:
-        key = s.split("=", 1)[0].strip()
-        if key in overrides:
-            out.append(f"{key} = {overrides[key]}")
-            seen.add(key)
-            continue
-    out.append(line)
-missing = sorted(set(overrides) - seen)
-if missing:
-    raise SystemExit(f"config.ini missing expected keys: {missing}")
-path.write_text("\n".join(out) + "\n", encoding="utf-8")
-print("config.ini: upstream version adopted; custom overrides applied:", ", ".join(sorted(seen)))
-PY
+          python3 .github/scripts/sync_upstream_policy.py config-ini config/config.ini
           git add config/config.ini
 
           if git diff --cached --quiet; then
