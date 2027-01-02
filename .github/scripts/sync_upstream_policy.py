@@ -27,8 +27,8 @@ SCHEDULE_NEEDLE = "on:\n  workflow_dispatch:\n"
 SCHEDULE_REPLACEMENT = (
     "on:\n"
     "  schedule:\n"
-    "    # 本仓库是独立仓库（非 fork），沿用升级前每 6 小时自动更新的习惯；不需要可删除下面两行\n"
-    "    - cron: '0 */6 * * *'\n"
+    "    # 本仓库是独立仓库（非 fork），每天自动更新 2 次（UTC 00:00 / 12:00，北京时间 08:00 / 20:00）；不需要可删除下面两行\n"
+    "    - cron: '0 0,12 * * *'\n"
     "  workflow_dispatch:\n"
 )
 
@@ -39,8 +39,8 @@ def apply_main_yml(path: pathlib.Path) -> None:
         path.write_text(
             text.replace(SCHEDULE_NEEDLE, SCHEDULE_REPLACEMENT, 1), encoding="utf-8"
         )
-        print("main.yml: upstream version adopted, 6-hour schedule added")
-    elif "cron: '0 */6 * * *'" in text:
+        print("main.yml: upstream version adopted, twice-daily schedule added")
+    elif "cron: '0 0,12 * * *'" in text:
         print("main.yml: upstream version adopted, schedule already present")
     else:
         raise SystemExit("Unexpected upstream main.yml structure: cannot add schedule")
