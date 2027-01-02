@@ -5,11 +5,13 @@ name: Sync upstream (Guovin/iptv-api)
 #   1) Actions 页面 → Sync upstream (Guovin/iptv-api) → Run workflow，可填写目标 tag；
 #   2) 向 .github/sync-upstream.trigger 推送提交，文件内容即目标 tag（例如 3.1.0）。
 #
-# 冲突策略（只有以下 3 个文件允许冲突，出现其他冲突会中止且不推送）：
-#   - .github/workflows/main.yml : 采用上游版本，并补回每 6 小时定时触发（schedule）
-#   - config/config.ini          : 采用上游版本，再套用本仓库当前生效的自定义值
-#                                  （见 .github/scripts/sync_upstream_policy.py 的 CONFIG_OVERRIDES）
-#   - config/alias.txt           : 保留本仓库版本（自定义频道别名）
+# 冲突策略（只有以下 2 个文件允许冲突，出现其他冲突会中止且不推送）：
+#   - config/config.ini : 采用上游版本，再套用本仓库当前生效的自定义值
+#                         （见 .github/scripts/sync_upstream_policy.py 的 CONFIG_OVERRIDES）
+#   - config/alias.txt  : 保留本仓库版本（自定义频道别名）
+#
+# 注意：Actions 的 GITHUB_TOKEN 推送的提交不能包含 .github/workflows/ 的改动（缺少 workflows 权限），
+# 所以本工作流只推送代码与配置；上游的 workflow 文件由仓库管理员另行提交。
 
 on:
   workflow_dispatch:
@@ -97,7 +99,7 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              .github/workflows/main.yml|config/config.ini|config/alias.txt) ;;
+              config/config.ini|config/alias.txt) ;;
               *)
                 echo "::error::Unexpected merge conflict in ${f}; aborting without push."
                 git merge --abort || true
@@ -106,36 +108,44 @@ jobs:
             esac
           done < /tmp/conflicts.txt
 
-          git show "${TARGET}:.github/workflows/main.yml" > .github/workflows/main.yml
-          python3 .github/scripts/sync_upstream_policy.py main-yml .github/workflows/main.yml
-          git add .github/workflows/main.yml
-
+          # config/alias.txt：保留本仓库的自定义版本
           git show "HEAD:config/alias.txt" > config/alias.txt
           git add config/alias.txt
 
+          # config/config.ini：采用上游版本，再套用本仓库当前生效的自定义值
           git show "${TARGET}:config/config.ini" > config/config.ini
           python3 .github/scripts/sync_upstream_policy.py config-ini config/config.ini
           git add config/config.ini
+
+          # .github/workflows/ 不随本次合并提交：GITHUB_TOKEN 无权修改 workflow 文件。
+          # 整个目录恢复为合并前的状态，上游的 workflow 更新由仓库管理员另行提交。
+          git reset -q HEAD -- .github/workflows
+          rm -rf .github/workflows
+          git checkout HEAD -- .github/workflows
 
           if git diff --cached --quiet; then
             echo "No staged changes after merge; nothing to commit."
             git merge --quit || true
             exit 0
           fi
-          git commit -m "Merge upstream ${UPSTREAM_REF} into master (v3 workflow, custom config preserved)"
+          git commit -m "Merge upstream ${UPSTREAM_REF} into master (v3 code and config; workflows applied separately)"
 
       - name: Push to master
         run: |
           set -euo pipefail
           for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:master; then
+            if git push origin HEAD:master 2>/tmp/push_err.txt; then
               echo "Pushed $(git rev-parse HEAD)"
               exit 0
             fi
-            echo "Push rejected (attempt ${attempt}); merging origin/master and retrying..."
+            echo "Push rejected (attempt ${attempt}):"
+            cat /tmp/push_err.txt
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::push attempt ${attempt}: ${line}"
+            done < /tmp/push_err.txt
             git fetch origin master
             git merge --no-edit origin/master || { echo "::error::Cannot merge origin/master"; exit 1; }
-            sleep 20
+            sleep 15
           done
           echo "::error::Push failed after retries."
           exit 1
