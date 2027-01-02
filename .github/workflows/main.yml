@@ -10,8 +10,8 @@ name: Generate playlist manually
 
 on:
   schedule:
-    # 本仓库是独立仓库（非 fork），沿用升级前每 6 小时自动更新的习惯；不需要可删除下面两行
-    - cron: '0 */6 * * *'
+    # 本仓库是独立仓库（非 fork），每天自动更新 2 次（UTC 00:00 / 12:00，北京时间 08:00 / 20:00）；不需要可删除下面两行
+    - cron: '0 0,12 * * *'
   workflow_dispatch:
 
 permissions:
