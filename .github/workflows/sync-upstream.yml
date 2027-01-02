@@ -100,6 +100,9 @@ jobs:
             [ -z "$f" ] && continue
             case "$f" in
               config/config.ini|config/alias.txt) ;;
+              .github/workflows/*)
+                # 该目录冲突不在这里处理：合并后整个目录会恢复为合并前状态
+                ;;
               *)
                 echo "::error::Unexpected merge conflict in ${f}; aborting without push."
                 git merge --abort || true
