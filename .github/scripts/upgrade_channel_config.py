@@ -80,7 +80,7 @@ def parse_alias(text: str) -> "OrderedDict[str, list]":
 
 def norm(name: str) -> str:
     s = name.lower()
-    s = re.sub(r"[\s\-_·•．.]+/", "", s)
+    s = re.sub(r"[\s\-_·•．.]+", "", s)
     return s.replace("＋", "+")
 
 
