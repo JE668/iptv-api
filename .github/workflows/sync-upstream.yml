@@ -1,18 +1,26 @@
-name: Sync upstream (manual)
+name: Sync upstream (Guovin/iptv-api)
 
-# 手动把上游 Guovin/iptv-api 的指定版本合并进 master。
-# 本仓库是独立仓库（不是 fork），没有 "Sync fork" 按钮，用这个工作流代替。
-# 冲突处理：只允许 config/config.ini 冲突，处理方式为“采用上游版本的 config.ini + 重新套用本仓库的自定义值”；
-# 出现其他冲突会直接失败且不推送，需要人工处理。
+# 本仓库是独立仓库（不是 fork），没有 "Sync fork" 按钮，用这个工作流把上游合并进 master。
+# 触发方式：
+#   1) Actions 页面 → Sync upstream (Guovin/iptv-api) → Run workflow，可填写目标 tag；
+#   2) 向 .github/sync-upstream.trigger 推送提交，文件内容即目标 tag（例如 3.1.0）。
+#
+# 冲突策略（只有以下 3 个文件允许冲突，出现其他冲突会中止且不推送）：
+#   - .github/workflows/main.yml : 采用上游版本，并补回每 6 小时定时触发（schedule）
+#   - config/config.ini          : 采用上游版本，再套用本仓库当前生效的自定义值（见脚本内 overrides）
+#   - config/alias.txt           : 保留本仓库版本（自定义频道别名）
 
 on:
   workflow_dispatch:
     inputs:
       ref:
-        description: '上游 Guovin/iptv-api 的 tag（例如 2.0.8）'
+        description: '上游 Guovin/iptv-api 的 tag（例如 3.1.0）'
         required: true
-        default: '2.0.8'
+        default: '3.1.0'
         type: string
+  push:
+    paths:
+      - '.github/sync-upstream.trigger'
 
 permissions:
   contents: write
@@ -24,13 +32,31 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - name: Checkout master
         uses: actions/checkout@v4
         with:
           ref: master
           fetch-depth: 0
+
+      - name: Resolve upstream ref
+        id: target
+        env:
+          INPUT_REF: ${{ github.event.inputs.ref }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            REF="${INPUT_REF}"
+          else
+            REF="$(tr -d '\r\n ' < .github/sync-upstream.trigger)"
+          fi
+          if [ -z "${REF}" ]; then
+            echo "::error::Empty upstream ref"
+            exit 1
+          fi
+          echo "ref=${REF}" >> "$GITHUB_OUTPUT"
+          echo "Upstream ref: ${REF}"
 
       - name: Configure git
         run: |
@@ -39,24 +65,25 @@ jobs:
 
       - name: Fetch upstream
         env:
-          UPSTREAM_REF: ${{ github.event.inputs.ref }}
+          UPSTREAM_REF: ${{ steps.target.outputs.ref }}
         run: |
           set -euo pipefail
           git remote add upstream https://github.com/Guovin/iptv-api.git
           if git fetch --no-tags upstream "refs/tags/${UPSTREAM_REF}:refs/tags/upstream-${UPSTREAM_REF}"; then
-            echo "TARGET=refs/tags/upstream-${UPSTREAM_REF}" >> "$GITHUB_ENV"
+            TARGET="refs/tags/upstream-${UPSTREAM_REF}"
           else
             git fetch --no-tags upstream "${UPSTREAM_REF}:refs/remotes/upstream/${UPSTREAM_REF}"
-            echo "TARGET=refs/remotes/upstream/${UPSTREAM_REF}" >> "$GITHUB_ENV"
+            TARGET="refs/remotes/upstream/${UPSTREAM_REF}"
           fi
-          git log -1 --format='Upstream target: %h %ci %s' "${TARGET:-refs/tags/upstream-${UPSTREAM_REF}}"
+          echo "TARGET=${TARGET}" >> "$GITHUB_ENV"
+          git log -1 --format='Upstream target: %h %ci %s' "${TARGET}"
 
-      - name: Merge upstream and resolve config.ini
+      - name: Merge upstream and apply conflict policy
         env:
-          UPSTREAM_REF: ${{ github.event.inputs.ref }}
+          UPSTREAM_REF: ${{ steps.target.outputs.ref }}
         run: |
           set -euo pipefail
-          git merge --no-ff --no-commit "$TARGET" || true
+          git merge --no-ff --no-commit "${TARGET}" || true
           if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             echo "Already up to date with ${UPSTREAM_REF}; nothing to do."
             exit 0
@@ -68,22 +95,56 @@ jobs:
 
           while IFS= read -r f; do
             [ -z "$f" ] && continue
-            if [ "$f" != "config/config.ini" ]; then
-              echo "::error::Unexpected merge conflict in $f; aborting without push."
-              git merge --abort || true
-              exit 1
-            fi
+            case "$f" in
+              .github/workflows/main.yml|config/config.ini|config/alias.txt) ;;
+              *)
+                echo "::error::Unexpected merge conflict in ${f}; aborting without push."
+                git merge --abort || true
+                exit 1
+                ;;
+            esac
           done < /tmp/conflicts.txt
 
-          if grep -qx "config/config.ini" /tmp/conflicts.txt; then
-            git checkout --theirs -- config/config.ini
-            python3 - <<'PY'
+          # 1) workflow：采用上游版本，并补回 6 小时定时触发
+          git show "${TARGET}:.github/workflows/main.yml" > .github/workflows/main.yml
+          python3 - <<'PY'
+import pathlib
+
+path = pathlib.Path(".github/workflows/main.yml")
+text = path.read_text(encoding="utf-8")
+needle = "on:\n  workflow_dispatch:\n"
+replacement = (
+    "on:\n"
+    "  schedule:\n"
+    "    # 本仓库是独立仓库（非 fork），沿用升级前每 6 小时自动更新的习惯；不需要可删除下面两行\n"
+    "    - cron: '0 */6 * * *'\n"
+    "  workflow_dispatch:\n"
+)
+if needle in text:
+    path.write_text(text.replace(needle, replacement, 1), encoding="utf-8")
+    print("main.yml: upstream version adopted, 6-hour schedule added")
+elif "cron: '0 */6 * * *'" in text:
+    print("main.yml: upstream version adopted, schedule already present")
+else:
+    raise SystemExit("Unexpected upstream main.yml structure: cannot add schedule")
+PY
+          git add .github/workflows/main.yml
+
+          # 2) 频道别名：保留本仓库的自定义版本
+          git show "HEAD:config/alias.txt" > config/alias.txt
+          git add config/alias.txt
+
+          # 3) config.ini：采用上游版本，再套用本仓库当前生效的自定义值
+          git show "${TARGET}:config/config.ini" > config/config.ini
+          python3 - <<'PY'
 import pathlib
 
 path = pathlib.Path("config/config.ini")
 overrides = {
     "open_update_time": "False",
+    "open_auto_disable_source": "True",
     "open_history": "False",
+    "open_headers": "False",
     "min_resolution": "1920x1080",
     "max_resolution": "7680x4320",
     "speed_test_limit": "30",
@@ -105,17 +166,16 @@ missing = sorted(set(overrides) - seen)
 if missing:
     raise SystemExit(f"config.ini missing expected keys: {missing}")
 path.write_text("\n".join(out) + "\n", encoding="utf-8")
-print("Applied custom config overrides:", ", ".join(sorted(seen)))
+print("config.ini: upstream version adopted; custom overrides applied:", ", ".join(sorted(seen)))
 PY
-            git add config/config.ini
-          fi
+          git add config/config.ini
 
           if git diff --cached --quiet; then
             echo "No staged changes after merge; nothing to commit."
             git merge --quit || true
             exit 0
           fi
-          git commit -m "Merge upstream ${UPSTREAM_REF} into master (custom config preserved)"
+          git commit -m "Merge upstream ${UPSTREAM_REF} into master (v3 workflow, custom config preserved)"
 
       - name: Push to master
         run: |
